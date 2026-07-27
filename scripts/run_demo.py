@@ -23,7 +23,8 @@ os.chdir(str(ROOT))
 sys.path.insert(0, str(ROOT))
 
 # Import shared hardlock builder — same path as validate_agent_report.py
-from scripts.validate_agent_report import build_hardlock_from_bundle, load_bundle, compute_bundle_hash
+from scripts.validate_agent_report import build_hardlock_from_bundle, load_bundle
+from tools.bundle_runtime_snapshot import build_bundle_runtime_snapshot
 
 SAMPLE_DIR = ROOT / "examples" / "full_chain_sample"
 OUTPUT_DIR = ROOT / "outputs" / "demo"
@@ -37,19 +38,20 @@ MARKET = "US Equity"
 INDUSTRY_ADAPTER = "US_MANAGED_CARE"
 
 
-def generate_report() -> str:
+def generate_report(*, bundle_sha256: str | None = None) -> str:
     """Load report fixture and substitute placeholders."""
     fixture_path = SAMPLE_DIR / "report_fixture_zh.md"
     template = fixture_path.read_text(encoding="utf-8")
-    bundle = load_bundle(BUNDLE_PATH)
-    bundle_hash = compute_bundle_hash(bundle)
+    if bundle_sha256 is None:
+        bundle = load_bundle(BUNDLE_PATH)
+        bundle_sha256 = build_bundle_runtime_snapshot(bundle).bundle_sha256
     return template.format(
         today=TODAY,
         ticker=TICKER,
         company_name=COMPANY_NAME,
         market=MARKET,
         industry_adapter=INDUSTRY_ADAPTER,
-        bundle_sha256=bundle_hash,
+        bundle_sha256=bundle_sha256,
     )
 
 
@@ -66,7 +68,8 @@ def run_demo():
     print("[1/4] 构建 Data Integrity Hardlock 裁决...")
     try:
         bundle = load_bundle(BUNDLE_PATH)
-        hardlock_verdict = build_hardlock_from_bundle(bundle)
+        snapshot = build_bundle_runtime_snapshot(bundle)
+        hardlock_verdict = build_hardlock_from_bundle(bundle, snapshot=snapshot)
         print(f"  Hardlock 状态: {hardlock_verdict['status']}")
         for k, v in hardlock_verdict["module_verdicts"].items():
             print(f"    {k}: {v['status']}")
@@ -79,7 +82,7 @@ def run_demo():
     # 2. Generate report
     print("[2/4] 生成虚构投研报告...")
     try:
-        report_md = generate_report()
+        report_md = generate_report(bundle_sha256=snapshot.bundle_sha256)
         report_path = OUTPUT_DIR / f"{TICKER}_full_chain_report_zh.md"
         report_path.write_text(report_md, encoding="utf-8")
         print(f"  报告已保存: {report_path}")

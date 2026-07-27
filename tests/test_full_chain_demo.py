@@ -3,9 +3,42 @@
 import json
 import subprocess
 import sys
+import importlib
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def test_demo_builds_runtime_snapshot_once(monkeypatch, tmp_path):
+    demo = importlib.import_module("scripts.run_demo")
+    resolver = importlib.import_module("tools.bundle_data_card_resolver")
+    calls = {"resolver": 0, "generator": 0, "run_batch": 0}
+    original_resolve = resolver.resolve_bundle_data_cards
+    original_generate = resolver.generate_datasource_cards
+    original_run = resolver.run_batch
+
+    def resolve(*args, **kwargs):
+        calls["resolver"] += 1
+        return original_resolve(*args, **kwargs)
+
+    def generate(*args, **kwargs):
+        calls["generator"] += 1
+        return original_generate(*args, **kwargs)
+
+    def run(*args, **kwargs):
+        calls["run_batch"] += 1
+        return original_run(*args, **kwargs)
+
+    monkeypatch.setattr("tools.bundle_runtime_snapshot.resolve_bundle_data_cards", resolve)
+    monkeypatch.setattr(resolver, "generate_datasource_cards", generate)
+    monkeypatch.setattr(resolver, "run_batch", run)
+    monkeypatch.setattr(demo, "OUTPUT_DIR", tmp_path)
+    with pytest.raises(SystemExit) as exc_info:
+        demo.run_demo()
+    assert exc_info.value.code == 0
+    assert calls == {"resolver": 1, "generator": 1, "run_batch": 3}
 
 OUTPUT_DIR = ROOT / "outputs" / "demo"
 REPORT_PATH = OUTPUT_DIR / "SAMPLE_MANAGED_CARE_full_chain_report_zh.md"

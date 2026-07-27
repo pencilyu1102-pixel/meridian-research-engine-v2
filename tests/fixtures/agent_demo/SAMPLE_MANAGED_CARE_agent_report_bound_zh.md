@@ -6,7 +6,7 @@ symbol=SAMPLE_MANAGED_CARE
 market=US_STOCK
 industry_adapter=US_MANAGED_CARE
 as_of_date=2026-07-01
-bundle_sha256=4b427323a2bb5ec4445a86b761e0ca5b27bedf9fee6440252523c0125357ee8a
+bundle_sha256=61aa13f73ebf4f306a5e5b4061c79c990fb3c834222f30c21cfcf28492fd6c41
 data_provenance=SYNTHETIC_FIXTURE
 -->
 

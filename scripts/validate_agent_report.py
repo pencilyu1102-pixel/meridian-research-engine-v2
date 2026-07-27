@@ -23,7 +23,10 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from tools.bundle_runtime_snapshot import BundleRuntimeSnapshot
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -82,71 +85,43 @@ def _file_sha256(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _canonical_json_hash(obj: Any) -> str:
-    """SHA256 of sorted-key, compact, UTF-8 JSON representation."""
-    raw = json.dumps(obj, sort_keys=True, ensure_ascii=False, separators=(',', ':'))
-    return hashlib.sha256(raw.encode('utf-8')).hexdigest()
+def _get_snapshot(
+    bundle: dict[str, Any], snapshot: BundleRuntimeSnapshot | None
+) -> BundleRuntimeSnapshot:
+    from tools.bundle_runtime_snapshot import (
+        assert_snapshot_matches_bundle,
+        build_bundle_runtime_snapshot,
+    )
+    if snapshot is None:
+        return build_bundle_runtime_snapshot(bundle)
+    assert_snapshot_matches_bundle(bundle, snapshot)
+    return snapshot
 
 
-def compute_artifact_hashes(bundle: dict[str, Any]) -> dict[str, str]:
+def compute_artifact_hashes(
+    bundle: dict[str, Any], *, snapshot: BundleRuntimeSnapshot | None = None
+) -> dict[str, str]:
     """Compute SHA256 hashes of Bundle Data Card and industry artifacts.
 
     Data Card resolution is delegated to the shared resolver. Legacy static
     mode preserves the historical ``data_cards`` key and raw-byte hash;
     datasource intake exposes records, manifest, and generated-card hashes.
     """
-    from tools.bundle_data_card_resolver import resolve_bundle_data_cards
-
-    bundle_dir = Path(bundle.get("_bundle_dir", "."))
-    resolved_cards = resolve_bundle_data_cards(bundle)
-    hashes = dict(resolved_cards.artifact_hashes)
-
-    # Industry hard fields remain a direct referenced artifact.
-    ihf_path = bundle.get("industry_hard_fields", {}).get("path", "")
-    if ihf_path:
-        resolved = _resolve_safe(ihf_path, bundle_dir)
-        hashes["industry_hard_fields"] = _file_sha256(resolved)
-
-    return hashes
+    snapshot = _get_snapshot(bundle, snapshot)
+    return dict(snapshot.artifact_hashes)
 
 
-def compute_bundle_hash(bundle: dict[str, Any]) -> str:
+def compute_bundle_hash(
+    bundle: dict[str, Any], *, snapshot: BundleRuntimeSnapshot | None = None
+) -> str:
     """Compute transitive canonical SHA256 of a bundle + all referenced artifacts.
 
     Excludes meta.bundle_sha256 and _bundle_dir (runtime-injected).
     Includes artifact SHA256 values so any referenced file change changes the bundle hash.
     Keys sorted, UTF-8, compact separators.
     """
-    import copy
-    clean = {k: copy.deepcopy(v) for k, v in bundle.items() if k != "_bundle_dir"}
-    if "meta" in clean and isinstance(clean["meta"], dict):
-        clean["meta"] = {k: v for k, v in clean["meta"].items() if k != _BUNDLE_HASH_KEY}
-
-    # Inject artifact hashes so content changes cascade to bundle hash
-    artifact_hashes = compute_artifact_hashes(bundle)
-    clean["_artifact_hashes"] = artifact_hashes
-
-    return _canonical_json_hash(clean)
-
-
-# ── Path safety ────────────────────────────────────────────────────────
-
-def _resolve_safe(path_str: str, relative_to: Path) -> Path:
-    """Resolve a relative path safely — rejects absolute paths and escapes."""
-    p = Path(path_str)
-    if p.is_absolute():
-        raise ValueError(f"artifact path must be relative, got absolute: {path_str}")
-    resolved = (relative_to / p).resolve()
-    # Prevent directory traversal escapes
-    try:
-        resolved.relative_to(relative_to.resolve())
-    except ValueError:
-        raise ValueError(
-            f"artifact path escapes bundle directory: {path_str} → {resolved}"
-        )
-    if not resolved.exists():
-        raise FileNotFoundError(f"artifact file not found: {resolved}")
-    return resolved
+    snapshot = _get_snapshot(bundle, snapshot)
+    return snapshot.bundle_sha256
 
 
 def load_bundle(bundle_path: str | Path) -> dict[str, Any]:
@@ -173,7 +148,12 @@ _BINDING_FIELDS = [
 # bundle_sha256 is computed from the bundle, not read from report meta as-is.
 
 
-def check_binding(report_meta: dict[str, str], bundle: dict[str, Any]) -> list[str]:
+def check_binding(
+    report_meta: dict[str, str],
+    bundle: dict[str, Any],
+    *,
+    snapshot: BundleRuntimeSnapshot | None = None,
+) -> list[str]:
     """Verify report meta matches bundle meta. Returns list of violations (empty = ok).
 
     Checks:
@@ -194,7 +174,7 @@ def check_binding(report_meta: dict[str, str], bundle: dict[str, Any]) -> list[s
             )
 
     # Hash check
-    expected_hash = compute_bundle_hash(bundle)
+    expected_hash = compute_bundle_hash(bundle, snapshot=snapshot)
     report_hash = report_meta.get(_BUNDLE_HASH_KEY)
     if report_hash is None:
         violations.append(f"report metadata missing field: {_BUNDLE_HASH_KEY}")
@@ -208,24 +188,25 @@ def check_binding(report_meta: dict[str, str], bundle: dict[str, Any]) -> list[s
 
 # ── Hardlock builder (shared with run_demo.py) ─────────────────────────
 
-def build_hardlock_from_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
+def build_hardlock_from_bundle(
+    bundle: dict[str, Any], *, snapshot: BundleRuntimeSnapshot | None = None
+) -> dict[str, Any]:
     """Build a Data Integrity Hardlock verdict from a research bundle.
 
     Synthetic data is capped at PASS_TEST_ONLY — never formally releasable.
     All data is expected to be synthetic fixture — no real market data.
     """
-    from tools.bundle_data_card_resolver import resolve_bundle_data_cards
     from tools.data_card_registry import DataCardRegistry
     from tools.earnings_basis_checker import check_earnings_basis
-    from tools.industry_hard_fields import check_industry_hard_fields, load_industry_hard_fields
+    from tools.industry_hard_fields import check_industry_hard_fields
     from tools.capital_structure_bridge import validate_capital_structure_bridge
     from tools.data_integrity_hardlock import aggregate_hardlock_verdicts
     from tools.source_policy import PROVENANCE_SYNTHETIC
 
-    bundle_dir = Path(bundle["_bundle_dir"])
     provenance = bundle.get("meta", {}).get("data_provenance", "")
 
-    resolved_cards = resolve_bundle_data_cards(bundle)
+    snapshot = _get_snapshot(bundle, snapshot)
+    resolved_cards = snapshot.resolved_data_cards
     cards_json = list(resolved_cards.cards)
     registry = DataCardRegistry(cards_json)
     eps_v = registry.validate("eps_ttm", data_provenance=provenance)
@@ -247,8 +228,7 @@ def build_hardlock_from_bundle(bundle: dict[str, Any]) -> dict[str, Any]:
         "has_gaap_anchor": earn_cfg.get("has_gaap_anchor", False),
     })
 
-    ind_path = _resolve_safe(bundle["industry_hard_fields"]["path"], bundle_dir)
-    ind_payload = load_industry_hard_fields(ind_path)
+    ind_payload = snapshot.load_industry_hard_fields()
     ind_result = check_industry_hard_fields(ind_payload)
 
     bridge_cfg = bundle["capital_structure_bridge"]
@@ -296,8 +276,10 @@ def validate_report(
 
     # ── Binding check ──
     report_meta = parse_report_meta(report_text)
-    binding_violations = check_binding(report_meta, bundle)
-    computed_hash = compute_bundle_hash(bundle)
+    from tools.bundle_runtime_snapshot import build_bundle_runtime_snapshot
+    snapshot = build_bundle_runtime_snapshot(bundle)
+    binding_violations = check_binding(report_meta, bundle, snapshot=snapshot)
+    computed_hash = snapshot.bundle_sha256
 
     if binding_violations:
         return {
@@ -317,7 +299,7 @@ def validate_report(
         }
 
     # ── Hardlock ──
-    hardlock = build_hardlock_from_bundle(bundle)
+    hardlock = build_hardlock_from_bundle(bundle, snapshot=snapshot)
 
     # ── Gatekeeper ──
     from tools.report_gatekeeper import check_report
@@ -338,7 +320,7 @@ def validate_report(
         "bundle_sha256": computed_hash,
         "report_sha256": _file_sha256(rp),
         "report_bundle_sha256": report_meta.get(_BUNDLE_HASH_KEY),
-        "artifact_hashes": compute_artifact_hashes(bundle),
+        "artifact_hashes": dict(snapshot.artifact_hashes),
         "warnings": gk_result.get("warnings", []),
     }
 

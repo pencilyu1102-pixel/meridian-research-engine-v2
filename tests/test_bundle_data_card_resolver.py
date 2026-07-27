@@ -30,6 +30,15 @@ def _bundle() -> dict:
     return bundle
 
 
+def _legacy_bundle() -> dict:
+    bundle = _bundle()
+    bundle["data_cards"] = {
+        "description": "Synthetic data cards with 12 financial fields including revenue segment breakdown",
+        "path": "synthetic_data_cards.json",
+    }
+    return bundle
+
+
 def _intake_bundle(tmp_path: Path) -> dict:
     for name in (
         "research_bundle.json",
@@ -51,7 +60,7 @@ def _intake_bundle(tmp_path: Path) -> dict:
 
 
 def test_implicit_legacy_resolves_cards():
-    resolved = resolve_bundle_data_cards(_bundle())
+    resolved = resolve_bundle_data_cards(_legacy_bundle())
     assert resolved.mode == "legacy_static"
     assert resolved.generated_count == 11
     assert len(resolved.cards) == 11
@@ -68,8 +77,8 @@ def test_explicit_legacy_resolves_cards():
 
 
 def test_legacy_hash_is_unchanged():
-    from scripts.validate_agent_report import compute_bundle_hash, load_bundle
-    assert compute_bundle_hash(load_bundle(BUNDLE_PATH)) == EXPECTED_LEGACY_HASH
+    from scripts.validate_agent_report import compute_bundle_hash
+    assert compute_bundle_hash(_legacy_bundle()) == EXPECTED_LEGACY_HASH
 
 
 def test_absolute_path_is_rejected():
@@ -258,7 +267,7 @@ def test_manifest_raw_hash_changes_on_reformat_but_generated_hash_does_not(tmp_p
 
 def test_current_hardlock_resolves_through_legacy(tmp_path: Path):
     from scripts.validate_agent_report import build_hardlock_from_bundle
-    result = build_hardlock_from_bundle(_bundle())
+    result = build_hardlock_from_bundle(_legacy_bundle())
     assert result["status"] == "PASS_TEST_ONLY"
 
 
