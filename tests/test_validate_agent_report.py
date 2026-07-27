@@ -1,6 +1,7 @@
 """Phase 3D.1 semantic closure tests — D-tier recordable, PASS_TEST_ONLY gatekeeper, boundary."""
 
 import json, subprocess, sys, tempfile
+import importlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -22,6 +23,49 @@ def _run(r, b, o):
     return subprocess.run([sys.executable,"scripts/validate_agent_report.py",
         "--report",str(r),"--bundle",str(b),"--output",str(o)],
         cwd=str(ROOT),capture_output=True,text=True,timeout=30)
+
+
+def _counted_validator(monkeypatch, report_path):
+    validator = importlib.import_module("scripts.validate_agent_report")
+    resolver = importlib.import_module("tools.bundle_data_card_resolver")
+    calls = {"resolver": 0, "generator": 0, "run_batch": 0}
+    original_resolve = resolver.resolve_bundle_data_cards
+    original_generate = resolver.generate_datasource_cards
+    original_run = resolver.run_batch
+
+    def resolve(*args, **kwargs):
+        calls["resolver"] += 1
+        return original_resolve(*args, **kwargs)
+
+    def generate(*args, **kwargs):
+        calls["generator"] += 1
+        return original_generate(*args, **kwargs)
+
+    def run(*args, **kwargs):
+        calls["run_batch"] += 1
+        return original_run(*args, **kwargs)
+
+    monkeypatch.setattr("tools.bundle_runtime_snapshot.resolve_bundle_data_cards", resolve)
+    monkeypatch.setattr(resolver, "generate_datasource_cards", generate)
+    monkeypatch.setattr(resolver, "run_batch", run)
+    return validator.validate_report(report_path, BUNDLE_PATH), calls
+
+
+def test_validator_success_builds_snapshot_once(monkeypatch):
+    result, calls = _counted_validator(monkeypatch, BOUND_REPORT)
+    assert result["binding_status"] == "PASS"
+    assert calls == {"resolver": 1, "generator": 1, "run_batch": 3}
+
+
+def test_validator_binding_failure_builds_snapshot_once(monkeypatch):
+    text = BOUND_REPORT.read_text()
+    report = OUT_DIR / "_counted_mismatch.md"
+    report.write_text(text.replace("research_id=SAMPLE_MANAGED_CARE_DEMO_V1", "research_id=WRONG"))
+    result, calls = _counted_validator(monkeypatch, report)
+    assert result["binding_status"] == "REPORT_BUNDLE_MISMATCH"
+    assert result["hardlock_verdict"] is None
+    assert result["gatekeeper_result"] is None
+    assert calls == {"resolver": 1, "generator": 1, "run_batch": 3}
 
 
 # ═══ D-tier tests ═════════════════════════════════════════════════════
@@ -213,7 +257,7 @@ def test_validation_output_contains_report_and_bundle_hashes():
 
 def _copy_bundle_to_tmp():
     tmp = Path(tempfile.mkdtemp())
-    for f in ["research_bundle.json","synthetic_data_cards.json","synthetic_industry_fields.json"]:
+    for f in ["research_bundle.json","synthetic_source_records.json","synthetic_fetch_manifest.json","synthetic_industry_fields.json"]:
         shutil.copy(ROOT/"examples/full_chain_sample"/f, tmp/f)
     return tmp
 
@@ -221,9 +265,9 @@ def test_data_cards_content_change_changes_bundle_hash():
     from scripts.validate_agent_report import compute_bundle_hash, load_bundle
     tmp = _copy_bundle_to_tmp()
     h1 = compute_bundle_hash(load_bundle(tmp/"research_bundle.json"))
-    cards = json.loads((tmp/"synthetic_data_cards.json").read_text())
-    cards[0]["value"] = "999.99"
-    (tmp/"synthetic_data_cards.json").write_text(json.dumps(cards, ensure_ascii=False, indent=2))
+    records = json.loads((tmp/"synthetic_source_records.json").read_text())
+    records[0]["value"] = "999.99"
+    (tmp/"synthetic_source_records.json").write_text(json.dumps(records, ensure_ascii=False, indent=2))
     h2 = compute_bundle_hash(load_bundle(tmp/"research_bundle.json"))
     assert h1 != h2
 
@@ -247,7 +291,7 @@ def test_absolute_artifact_path_is_rejected():
     from scripts.validate_agent_report import compute_bundle_hash
     import pytest
     b = json.loads(BUNDLE_PATH.read_text())
-    b["data_cards"]["path"] = "/etc/passwd"
+    b["data_cards"]["records_path"] = "/etc/passwd"
     b["_bundle_dir"] = str(BUNDLE_PATH.parent)
     with pytest.raises(ValueError, match="absolute"):
         compute_bundle_hash(b)
@@ -256,7 +300,7 @@ def test_parent_path_escape_is_rejected():
     from scripts.validate_agent_report import compute_bundle_hash
     import pytest
     b = json.loads(BUNDLE_PATH.read_text())
-    b["data_cards"]["path"] = "../../../etc/passwd"
+    b["data_cards"]["records_path"] = "../../../etc/passwd"
     b["_bundle_dir"] = str(BUNDLE_PATH.parent)
     with pytest.raises(ValueError, match="escapes"):
         compute_bundle_hash(b)
@@ -265,7 +309,7 @@ def test_missing_artifact_file_fails():
     from scripts.validate_agent_report import compute_bundle_hash
     import pytest
     b = json.loads(BUNDLE_PATH.read_text())
-    b["data_cards"]["path"] = "nonexistent.json"
+    b["data_cards"]["records_path"] = "nonexistent.json"
     b["_bundle_dir"] = str(BUNDLE_PATH.parent)
     with pytest.raises(FileNotFoundError):
         compute_bundle_hash(b)
