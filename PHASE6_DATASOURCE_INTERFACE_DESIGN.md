@@ -1,6 +1,6 @@
 # PHASE6 — DataSource 接口设计
 
-> 状态：**Phase 6.1 已实现，Phase 6.2 已实现，Phase 6.3 已实现，Phase 6.4 已完成** | main: `15893ba` | Phase 6.4: merged via PR [#16](https://github.com/pencilyu1102-pixel/meridian-research-engine-v2/pull/16) (squash) CI: ✅
+> 状态：**Phase 6.1 已实现，Phase 6.2 已实现，Phase 6.3 已实现，Phase 6.4 已完成，Phase 6.5 已完成** | main: `18f1e7e` | PR #18: Phase 6.5B shared resolver | PR #19: Phase 6.5C runtime source cutover | CI: success
 
 ---
 
@@ -12,28 +12,43 @@
 
 ## 1. 架构位置
 
+当前离线 full-chain runtime 如下；真实 DataSource adapter 尚未实现。
+
 ```
-┌─────────────────────────────────────────────────┐
-│  DataSource (抽象接口)                            │
-│  fetch() → 标准化 Data Card 或 FetchFailure       │
-└──────────────┬──────────────────────────────────┘
-               │ 输出: DataCard dict
-               ▼
-┌─────────────────────────────────────────────────┐
-│  Data Card Registry (data_card_registry.py)      │
-│  validate_data_card() → CardValidationResult     │
-└──────────────┬──────────────────────────────────┘
-               │
-               ▼
-┌─────────────────────────────────────────────────┐
-│  Source Policy (source_policy.py)                │
-│  check_source_admission() → SourcePermission     │
-└──────────────┬──────────────────────────────────┘
-               │
-               ▼
-┌─────────────────────────────────────────────────┐
-│  Hardlock → Gatekeeper → 准出状态                 │
-└─────────────────────────────────────────────────┘
+raw records + FetchRequest manifest
+                ↓
+DataSource implementation
+(current offline fixture: SyntheticDataSource)
+                ↓
+DataSource Runner
+(fetch → Registry → Source Policy)
+                ↓
+Bundle Data Card Resolver
+                ↓
+Resolved Data Cards
+                ↓
+BundleRuntimeSnapshot
+├─ resolved Data Cards
+├─ artifact hashes
+├─ industry hard-field raw bytes
+├─ Bundle contract hash
+└─ transitive Bundle hash
+                ↓
+Demo / Validator
+        ↓
+Hardlock verdict
+        ↓
+Gatekeeper
+```
+
+职责边界：
+
+```text
+DataSource：fetch 与标准化
+Runner：Registry / Source Policy 编排
+Resolver：Bundle 输入模式选择
+Snapshot：单次运行中的数据与哈希一致性
+Validator：报告绑定、artifact reporting、Hardlock 与 Gatekeeper 编排
 ```
 
 **DataSource 只负责获取和标准化，不参与准出判断。**
@@ -177,7 +192,16 @@ DataSource 本身不判断冲突——它只产出单张卡片。冲突检测由
 | `report_gatekeeper.py` | 报告准出 | ❌ DataSource 不感知 |
 | `validate_agent_report.py` | 报告绑定 + Bundle Hash | ❌ DataSource 不感知 |
 
-DataSource 的上游是外部世界，下游是 Data Card Registry。它不知道 Hardlock 或 Gatekeeper 的存在。
+DataSource 的上游是外部世界，下游由 Runner 编排至 Data Card Registry 与 Source Policy。它不知道 Hardlock 或 Gatekeeper 的存在。
+
+### Phase 6.5 运行时模块契约
+
+| 模块 | 契约 |
+|------|------|
+| `tools/data_source_runner.py` | 统一 `fetch → Registry → Source Policy`，负责 Runner 编排与绑定校验 |
+| `tools/bundle_data_card_resolver.py` | 支持 `legacy_static` 与 `datasource_intake` 两种 Bundle 输入模式 |
+| `tools/bundle_runtime_snapshot.py` | 每次 Demo / Validator 构建一次并复用；固化 industry sidecar raw bytes；阻止跨 Bundle 复用 |
+| Validator | 报告绑定 + Snapshot Bundle Hash + Hardlock / Gatekeeper 调度 |
 
 ---
 
@@ -186,14 +210,19 @@ DataSource 的上游是外部世界，下游是 Data Card Registry。它不知�
 ```
 公共仓库:
   - 此设计文档 (PHASE6_DATASOURCE_INTERFACE_DESIGN.md)
-  - DataSource 抽象基类 (待实现)
-  - SyntheticDataSource (仅返回合成 Fixture)
-  - 不包含任何真实数据源适配器
+  - DataSource 抽象接口
+  - SyntheticDataSource
+  - DataSource Runner
+  - Bundle Data Card Resolver
+  - BundleRuntimeSnapshot
+  - synthetic intake fixtures
+  - offline preflight / Demo / Validator
 
-私有部署:
-  - 真实 DataSource 适配器 (SECEdgarSource, ExchangePriceSource, …)
-  - 凭证配置文件 (~/.mre/credentials.yaml)
-  - 真实行情与财务数据
+仍不包含:
+  - 真实 DataSource adapter
+  - 真实供应商凭证
+  - 真实行情、公司或账户数据
+  - 生产准出
 ```
 
 ---
@@ -201,32 +230,47 @@ DataSource 的上游是外部世界，下游是 Data Card Registry。它不知�
 ## 10. 尚未具备
 
 ```text
-[UNKNOWN] DataSource 抽象基类         — ✅ Phase 6.1 已实现 (tools/data_source.py)
-[UNKNOWN] SyntheticDataSource         — ✅ Phase 6.1 已实现 (tools/synthetic_data_source.py)
-[UNKNOWN] 任一真实数据源适配器         — 无 SEC/Bloomberg/交易所适配器
-[UNKNOWN] 凭证管理与加密存储           — 仅设计约束，无实现
-[UNKNOWN] 重试与指数退避               — 仅设计策略，无实现
-[UNKNOWN] 多源交叉验证引擎             — 冲突检测逻辑在 source_policy 中已有 has_conflict 字段，但无触发来源
-[UNKNOWN] 自动时效窗口计算             — freshness_status 由 DataSource 实现自行判断，无统一窗口逻辑
-[UNKNOWN] 全链路追踪                   — request_id 链路设计中，但无 tracing 基础设施
-[COMPLETED] request_id / data_provenance 全局 schema 化 — ✅ Phase 6.2 已完成：Schema required + Registry 强制非空 + Bundle provenance 一致性校验
+[COMPLETED] DataSource 抽象基类
+[COMPLETED] SyntheticDataSource
+[COMPLETED] request_id / data_provenance schema
+[COMPLETED] DataSource Runner
+[COMPLETED] Bundle intake parity preflight
+[COMPLETED] Bundle shared resolver
+[COMPLETED] Single runtime snapshot cutover
+
+[NOT YET] 任一真实数据源 adapter
+[NOT YET] 生产凭证管理
+[NOT YET] 统一 retry / exponential backoff
+[NOT YET] 多源交叉验证引擎
+[NOT YET] 统一 freshness window
+[NOT YET] 分布式 tracing infrastructure
+[NOT YET] 真实账户或交易接入
 ```
+
+`request_id` 字段与绑定已实现，但不等于已经具备分布式 tracing 平台。
 
 ---
 
 ## 当前状态
 
 ```
-main HEAD:      15893ba
-Phase 6.1 分支: feat/phase6.1-datasource-mvp (merged via PR #12)
-Phase 6.2 分支: feat/phase6.2-traceability-migration (merged via PR #13)
-Phase 6.3:       merged via PR #14 (squash commit `8376876`)
-Phase 6.4:       merged via PR #16 (squash commit `15893ba`)
-Tests:          235 passed, 0 skipped, 0 xfailed, 0 deselected
+main HEAD:      18f1e7e92c8f224cd25077f3e355df213e640756
+Phase 6.1:       PR #12
+Phase 6.2:       PR #13
+Phase 6.3:       PR #14
+Phase 6.4:       PR #16
+Phase 6.4 docs sync: PR #17
+Phase 6.5B:      PR #18
+Phase 6.5C:      PR #19
+Tests:          272 passed
+Skipped / xfailed / deselected: 0 / 0 / 0
 Preflight:      PREFLIGHT_PASS
-Demo:           PASS_TEST_ONLY / TEST_ONLY_NOT_RELEASABLE / LOCKED
-Validator:      Binding PASS / Hardlock PASS_TEST_ONLY / Production False / LOCKED
-Production:     NOT ELIGIBLE
+Generated cards: 11
+Canonical parity: true
+B-tier:          reference_only
+Demo:             PASS_TEST_ONLY / TEST_ONLY_NOT_RELEASABLE
+Validator:        Binding PASS / Hardlock PASS_TEST_ONLY
+Production:      False / NOT ELIGIBLE
 Account:        LOCKED
 ```
 
@@ -326,7 +370,7 @@ Account:        LOCKED
 - 不修改 Demo / Validator / Bundle
 - 不接真实数据源
 - 不引入网络、credentials、retry、cache
-- `synthetic_data_cards.json` 继续作为 Phase 6.4 authoritative canonical artifact
+- 当时 `synthetic_data_cards.json` 是 Phase 6.4 authoritative canonical artifact；自 Phase 6.5C 起，它仅作为 frozen parity oracle，不再是正式 Demo / Validator 的 runtime Data Card 输入
 - Preflight 只验证 Runner 入口契约与 canonical parity，不代表生产资格
 
 **验证:**
@@ -342,3 +386,43 @@ Account:        LOCKED
 - Phase 6.4: merged via PR #16
 - Merge method: squash
 - Phase 6.4 code: `COMPLETE`
+
+### Phase 6.5B — Shared Bundle Data Card Resolver
+
+```text
+PR #18
+merge commit c6ad49b
+legacy_static + datasource_intake 共用 Resolver
+records / manifest / generated cards deterministic artifact hashes
+B-tier reference_only
+fail closed
+此阶段尚未切换正式 Bundle
+```
+
+### Phase 6.5C — Single Runtime Source Cutover
+
+```text
+PR #19
+merge commit 18f1e7e
+official Bundle → datasource_intake
+synthetic_data_cards.json → frozen parity oracle only
+BundleRuntimeSnapshot
+Demo / Validator exactly once
+industry sidecar raw bytes 与 hash 同一次读取
+Bundle–Snapshot contract guard
+Bundle Hash:
+61aa13f73ebf4f306a5e5b4061c79c990fb3c834222f30c21cfcf28492fd6c41
+272 tests
+PASS_TEST_ONLY / Production False / Account LOCKED
+```
+
+非阻断后续项（真实可变 DataSource 接入前）：
+
+- records / manifest 应从同一份 captured raw bytes 完成 parse + hash
+- Snapshot / ResolvedDataCards 应加强深层不可变或防御性物化
+
+以上是后续增强项，不是当前测试失败。
+
+### Phase 6.4 历史语义保留
+
+Phase 6.4 当时的事实是：canonical fixture 是 parity authority，且当时未切换 Demo / Validator / Bundle。自 Phase 6.5C 起，canonical fixture 仅作为 frozen parity oracle，不再是正式 Demo / Validator 的 runtime Data Card 输入。

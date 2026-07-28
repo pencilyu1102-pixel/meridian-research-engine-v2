@@ -53,13 +53,64 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt
 ```
 
-## 5. Run tests / 运行测试
+## 5. Run tests and validation workflows / 运行测试与验证流程
 
 ```bash
 python -m pytest -q
 ```
 
 A clean run should show all tests passing.
+
+### DataSource intake preflight / 数据源 intake 预检
+
+```bash
+python scripts/preflight_data_source_intake.py
+```
+
+Expected / 预期：
+
+```text
+PREFLIGHT_PASS
+11 generated cards
+canonical parity true
+synthetic only
+```
+
+### Offline full-chain Demo / 离线全链路 Demo
+
+```bash
+python scripts/run_demo.py
+```
+
+Expected / 预期：
+
+```text
+PASS_TEST_ONLY
+TEST_ONLY_NOT_RELEASABLE
+Account LOCKED
+```
+
+### Bound report Validator / 已绑定报告 Validator
+
+```bash
+python scripts/validate_agent_report.py \
+  --report tests/fixtures/agent_demo/SAMPLE_MANAGED_CARE_agent_report_bound_zh.md \
+  --bundle examples/full_chain_sample/research_bundle.json \
+  --output validation_result.json
+```
+
+Expected / 预期：
+
+```text
+Binding PASS
+Hardlock PASS_TEST_ONLY
+Gatekeeper PASS_TEST_ONLY
+Production False
+```
+
+这些命令仅使用 synthetic fixtures。它们验证接口、来源策略、Snapshot、Hardlock 与 Gatekeeper 契约，不获取真实市场数据，也不构成投资建议。
+
+These commands use synthetic fixtures only. They validate the contracts among the DataSource interface, Source Policy, Snapshot, Hardlock, and Gatekeeper; they do not fetch real market data and do not constitute investment advice.
 
 ## 6. Run core tools / 运行核心工具
 
