@@ -84,7 +84,7 @@ These examples show the gating process using generic `SAMPLE` identifiers — no
 - [`reports/SAMPLE_research_dashboard_zh.md`](reports/SAMPLE_research_dashboard_zh.md) — Release-gating dashboard
 - [`reports/SAMPLE_research_report_zh.md`](reports/SAMPLE_research_report_zh.md) — Standard report template (contains TODO placeholders; Gatekeeper rejection is expected behavior)
 
-**Offline demo:** Run `python scripts/run_demo.py` to experience the full chain (synthetic data → report → gatekeeping → release status). The demo yields `PASS_TEST_ONLY`, meaning the synthetic report passes all contracts (Data Card, Source Policy, Hardlock, Gatekeeper) but is **not production-release eligible** (`TEST_ONLY_NOT_RELEASABLE` / `LOCKED`). It does not validate real market data or represent any investment conclusion.
+**Offline demo:** Run `python scripts/run_demo.py` to experience the full chain (synthetic raw records → DataSource Runner → runtime snapshot → report → Hardlock → Gatekeeper). The demo yields `PASS_TEST_ONLY`, meaning the synthetic report passes all contracts (Data Card, Source Policy, Hardlock, Gatekeeper) but is **not production-release eligible** (`TEST_ONLY_NOT_RELEASABLE` / `LOCKED`). It does not validate real market data or represent any investment conclusion.
 
 Core difference:
 
@@ -128,6 +128,8 @@ source_tier       — source tier (S / A / B / C / D)
 can_enter_conclusion — requested permission (full / reference_only / blocked)
 freshness_status  — data freshness (current / stale / unknown)
 has_conflict      — conflicting data exists (true / false)
+request_id        — request/response binding identifier
+data_provenance   — provenance identifier (for example, SYNTHETIC_FIXTURE)
 ```
 
 Any `freshness_status` value outside `{current, stale, unknown}` is rejected. Conflicting data (`has_conflict=true`) or stale data cannot enter formal conclusions.
@@ -157,10 +159,21 @@ Synthetic data (`data_provenance=SYNTHETIC_FIXTURE`) can at most receive `PASS_T
 
 ### Report Binding and Validation (Validator)
 
-`scripts/validate_agent_report.py` runs three checks before Gatekeeper:
+`scripts/validate_agent_report.py` runs three checks before Gatekeeper. The formal full-chain Bundle uses datasource intake:
+
+```text
+raw records + FetchRequest manifest
+→ DataSource Runner
+→ generated Data Cards
+→ BundleRuntimeSnapshot
+```
+
+The Snapshot is shared by report binding, artifact-hash reporting, and Hardlock evaluation. The Validator then passes the resulting Hardlock verdict to Gatekeeper. The industry hard-field sidecar raw bytes and hash are captured from the same read.
+
+The three checks are:
 
 1. **Binding**: report metadata (research_id, symbol, market, as_of_date, bundle_sha256) must match the Research Bundle
-2. **Bundle Hash**: all external files referenced by the Bundle (data_cards, industry_fields) participate in a recursive hash; any content change alters the hash
+2. **Bundle Hash**: the transitive hash covers the datasource intake records, FetchRequest manifest, generated Data Cards, and industry hard fields; any change to a bound artifact changes the Bundle Hash
 3. **Path safety**: absolute paths and parent-directory escapes are rejected
 
 ```bash
@@ -170,7 +183,7 @@ python scripts/validate_agent_report.py \
   --output validation_result.json
 ```
 
-A binding failure prevents Gatekeeper invocation — mismatched reports never enter the gating pipeline.
+A binding failure prevents Gatekeeper invocation — mismatched reports never enter the gating pipeline. `synthetic_data_cards.json` is a frozen parity oracle, not the formal Demo / Validator runtime input.
 
 ---
 
@@ -181,7 +194,7 @@ git clone https://github.com/pencilyu1102-pixel/meridian-research-engine-v2.git
 cd meridian-research-engine-v2
 pip install -r requirements.txt
 
-# Run all tests (127 passed)
+# Run all tests
 python -m pytest -q
 
 # Macro six-factor scoring
@@ -198,7 +211,7 @@ python tools/report_gatekeeper.py --file reports/SAMPLE_research_report_zh.md --
 > These are standalone calculation and gatekeeping tools, not a full AI report generator. A complete research report requires an AI Agent working with SKILL.md, workflows, and templates.
 
 ```bash
-# Offline full-chain demo (synthetic data → report → Hardlock → Gatekeeper)
+# Offline full-chain demo (synthetic raw records → DataSource Runner → runtime snapshot → report → Hardlock → Gatekeeper)
 python scripts/run_demo.py
 
 # Report binding validation (Validator → Hardlock → Gatekeeper)

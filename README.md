@@ -84,7 +84,7 @@ Gatekeeper 会在报告交付前检查章节存在性、语言合规性、内容
 - [`reports/SAMPLE_research_dashboard_zh.md`](reports/SAMPLE_research_dashboard_zh.md) — 研究准出仪表盘
 - [`reports/SAMPLE_research_report_zh.md`](reports/SAMPLE_research_report_zh.md) — 标准报告模板（含 TODO 占位符，被 Gatekeeper 拒绝属于预期行为）
 
-**离线 Demo：** 运行 `python scripts/run_demo.py` 可体验完整链路（虚构数据 → 报告 → 校核 → 准出）。Demo 得到 `PASS_TEST_ONLY` 表示合成报告的数据卡、来源策略、Hardlock 和 Gatekeeper 合约均已通过，但 **不具备生产准出资格**（`TEST_ONLY_NOT_RELEASABLE` / `LOCKED`）。它不验证真实市场数据，也不代表任何投资结论。
+**离线 Demo：** 运行 `python scripts/run_demo.py` 可体验完整链路（合成 raw records → DataSource Runner → runtime snapshot → 报告 → Hardlock → Gatekeeper）。Demo 得到 `PASS_TEST_ONLY` 表示合成报告的数据卡、来源策略、Hardlock 和 Gatekeeper 合约均已通过，但 **不具备生产准出资格**（`TEST_ONLY_NOT_RELEASABLE` / `LOCKED`）。它不验证真实市场数据，也不代表任何投资结论。
 
 核心区别：
 
@@ -128,6 +128,8 @@ source_tier       — 来源等级 (S / A / B / C / D)
 can_enter_conclusion — 请求权限 (full / reference_only / blocked)
 freshness_status  — 时效性 (current / stale / unknown)
 has_conflict      — 是否存在冲突数据 (true / false)
+request_id        — 请求与响应绑定标识
+data_provenance   — 数据溯源标识（如 SYNTHETIC_FIXTURE）
 ```
 
 任何 `freshness_status` 不在 `{current, stale, unknown}` 的值将被拒绝。存在冲突数据（`has_conflict=true`）或过期数据（`stale`）不能进入正式结论。
@@ -157,10 +159,21 @@ No industry hard fields, no FULL_PASS. → 行业硬字段缺失，不可通过�
 
 ### 报告绑定与验证（Validator）
 
-`scripts/validate_agent_report.py` 在 Gatekeeper 之前执行三项检查：
+`scripts/validate_agent_report.py` 在 Gatekeeper 之前执行三项检查。正式 full-chain Bundle 使用 datasource intake：
+
+```text
+raw records + FetchRequest manifest
+→ DataSource Runner
+→ generated Data Cards
+→ BundleRuntimeSnapshot
+```
+
+Snapshot 统一用于 report binding、artifact hashes 输出和 Hardlock 校核；Validator 随后将 Hardlock 裁决交给 Gatekeeper。industry hard-field sidecar 的 raw bytes 与 hash 来自同一次读取。
+
+三项检查：
 
 1. **绑定检查**：报告元数据（research_id、symbol、market、as_of_date、bundle_sha256）与 Research Bundle 是否一致
-2. **Bundle Hash 验证**：Bundle 引用的所有外部文件（data_cards、industry_fields）参与递归哈希，任何内容变更都会改变哈希值
+2. **Bundle Hash 验证**：Bundle Hash 覆盖 datasource intake 的 raw records、FetchRequest manifest、generated Data Cards 以及 industry hard fields；任一绑定 artifact 发生变化都会改变 Bundle Hash
 3. **路径安全**：拒绝绝对路径和父目录逃逸
 
 ```bash
@@ -170,7 +183,7 @@ python scripts/validate_agent_report.py \
   --output validation_result.json
 ```
 
-绑定失败时 Gatekeeper 不会被调用，防止数据错配的报告进入校核流程。
+绑定失败时 Gatekeeper 不会被调用，防止数据错配的报告进入校核流程。`synthetic_data_cards.json` 是 frozen parity oracle，不是正式 Demo / Validator runtime input。
 
 ---
 
@@ -181,7 +194,7 @@ git clone https://github.com/pencilyu1102-pixel/meridian-research-engine-v2.git
 cd meridian-research-engine-v2
 pip install -r requirements.txt
 
-# 运行全部测试（127 passed）
+# 运行全部测试
 python -m pytest -q
 
 # 宏观六因子评分
@@ -198,7 +211,7 @@ python tools/report_gatekeeper.py --file reports/SAMPLE_research_report_zh.md --
 > 以上是独立的计算和校核工具，不是完整 AI 研报生成器。完整投研报告需要 AI Agent 配合 SKILL.md、workflows 和 templates 完成。
 
 ```bash
-# 离线全链路 Demo（合成数据 → 报告 → Hardlock → Gatekeeper）
+# 离线全链路 Demo（合成 raw records → DataSource Runner → runtime snapshot → 报告 → Hardlock → Gatekeeper）
 python scripts/run_demo.py
 
 # 报告绑定验证（Validator → Hardlock → Gatekeeper）
